@@ -21,6 +21,6 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/xjasonreedx/mm3-srvless-stack:v1
+          tags: ghcr.io/xjasonreedx/mm3-srvless-stack:v2
           cache-from: type=gha
           cache-to: type=gha,mode=max

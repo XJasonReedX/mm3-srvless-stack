@@ -25,26 +25,21 @@ import soundfile as sf
 import torch
 
 OFFLOAD_DIR = os.environ.get("AUDIO_OFFLOAD_DIR", "/runpod-volume/outputs")
-# Boot-copy: model weights stay on the network volume (license-safe; nothing
-# MM3 is baked into this image). Copy to container disk once per cold worker
-# so weight reads hit local NVMe. Marker file = copy already done.
+# v2 fix (smoke-1 crash): container disk is ~20 GB — smaller than the MM3
+# model, so the boot-copy hit ENOSPC. The network volume is mounted
+# read-write, so load weights directly from it. Nothing MM3 is baked into
+# this image (license-safe).
 SRC = os.environ.get("MM3_MODEL_SRC", "/runpod-volume/mm3")
-DST = os.environ.get("MM3_MODEL_DST", "/root/mm3")
 
 _state = {"pipe": None, "sr": None}
 
 
-def _boot_copy():
-    if os.path.isdir(DST) and os.path.exists(os.path.join(DST, ".bootcopy_done")):
-        return "already present"
+def _check_model():
     if not os.path.isdir(SRC):
         return f"WARNING: {SRC} not found — volume unmounted? (render will fail)"
-    import shutil
-
-    t0 = time.time()
-    shutil.copytree(SRC, DST, dirs_exist_ok=True)
-    open(os.path.join(DST, ".bootcopy_done"), "w").write("ok\n")
-    return f"copied {SRC} -> {DST} in {time.time() - t0:.0f}s"
+    if not os.path.isfile(os.path.join(SRC, "modular_model_index.json")):
+        return f"WARNING: {SRC} missing modular_model_index.json"
+    return f"model source OK: {SRC}"
 
 
 def _load():
@@ -54,7 +49,7 @@ def _load():
 
     manager = ComponentsManager()
     manager.enable_auto_cpu_offload(device="cuda")
-    pipe = ModularPipeline.from_pretrained(DST, components_manager=manager)
+    pipe = ModularPipeline.from_pretrained(SRC, components_manager=manager)
     pipe.load_components(dtype=torch.bfloat16)
     # auto-offload streams weights per layer: device receipts = CUDA matmul,
     # NOT parameter placement (the pod lesson — placement assert falsely
@@ -71,7 +66,7 @@ def handler(job):
     for field in ("caption", "lyrics", "audio_duration", "seed"):
         if field not in inp:
             return {"error": f"missing input field: {field}"}
-    copy_msg = _boot_copy()
+    copy_msg = _check_model()
     t0 = time.time()
     _load()
     load_s = time.time() - t0
